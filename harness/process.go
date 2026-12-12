@@ -305,9 +305,8 @@ func verifiedGroups(latest map[string]OperationGroup, log *slog.Logger) []int {
 // without decoding keeps the scan cheap. A line written another way is
 // decoded.
 func otherRecord(line []byte) bool {
-	rest, ok := bytes.CutPrefix(line, []byte(`{"type":"`))
-
-	return ok && !bytes.HasPrefix(rest, []byte(`operation"`))
+	return bytes.HasPrefix(line, []byte(`{"type":"item"`)) ||
+		bytes.HasPrefix(line, []byte(`{"type":"session"`))
 }
 
 // sameGroup reports whether process group pgid is still the one whose leader

@@ -8,8 +8,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"os"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/viktordanov/uagent/core"
 )
@@ -39,11 +40,28 @@ type OperationGroup struct {
 	Start  string
 }
 
+func openOperationLog(path string) (*os.File, os.FileInfo, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := file.Stat()
+	if err == nil && info.Mode().IsRegular() {
+		return file, info, nil
+	}
+	_ = file.Close()
+	if err == nil {
+		err = &os.PathError{Op: "open", Path: path, Err: os.ErrInvalid}
+	}
+
+	return nil, nil, err
+}
+
 // SnapshotGroups folds the operation records through offset for inclusion
 // in a checkpoint. Signalling always rechecks the group's identity against
 // the OS, even when its record came from a checkpoint.
 func SnapshotGroups(path string, offset int64) (map[string]OperationGroup, error) {
-	f, err := os.Open(path)
+	f, _, err := openOperationLog(path)
 	if err != nil {
 		return nil, fmt.Errorf("open operations: %w", err)
 	}
@@ -69,12 +87,17 @@ func scanGroups(r io.Reader, prefix map[string]OperationGroup) (map[string]Opera
 	if latest == nil {
 		latest = map[string]OperationGroup{}
 	}
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64<<10), math.MaxInt)
-	for sc.Scan() {
-		line := sc.Bytes()
+	reader := bufio.NewReaderSize(r, 64<<10)
+	for {
+		line, err := groupRecord(reader)
+		if errors.Is(err, io.EOF) {
+			return latest, nil
+		}
+		if err != nil {
+			return latest, fmt.Errorf("read operation groups: %w", err)
+		}
 		var rec sessionRecordDTO
-		if otherRecord(line) || json.Unmarshal(line, &rec) != nil || rec.Type != "operation" {
+		if len(line) == 0 || otherRecord(line) || json.Unmarshal(line, &rec) != nil || rec.Type != "operation" {
 			continue
 		}
 		op := rec.Data.Operation
@@ -87,30 +110,59 @@ func scanGroups(r io.Reader, prefix map[string]OperationGroup) (map[string]Opera
 			latest[op.ID] = state
 		}
 	}
-	if err := sc.Err(); err != nil {
-		return latest, fmt.Errorf("read operation groups: %w", err)
+}
+
+// The runner commits a record with its newline. An otherwise complete
+// but unterminated JSON object cannot supersede the last durable status.
+// Skip long canonical item records in chunks rather than buffering a
+// multi-megabyte transcript line just to discard it.
+func groupRecord(r *bufio.Reader) ([]byte, error) {
+	line, err := r.ReadSlice('\n')
+	if err == nil || errors.Is(err, io.EOF) && len(line) == 0 {
+		return line, err
+	}
+	keep := !otherRecord(line)
+	var all []byte
+	for errors.Is(err, bufio.ErrBufferFull) {
+		if keep {
+			all = append(all, line...)
+		}
+		line, err = r.ReadSlice('\n')
+	}
+	if errors.Is(err, io.EOF) {
+		return nil, io.ErrUnexpectedEOF
+	}
+	if err != nil || !keep {
+		return nil, err
 	}
 
-	return latest, nil
+	return append(all, line...), nil
+}
+
+// At startup we require the exact validated file. During shutdown our
+// own appends may have grown it. A same-size rewrite is never an append.
+func (cp Checkpoint) matchesLog(st os.FileInfo, starting bool) bool {
+	if cp.File == nil || cp.Groups == nil || !os.SameFile(st, cp.File) ||
+		cp.Offset <= 0 || cp.Offset > cp.File.Size() {
+		return false
+	}
+	if st.Size() != cp.File.Size() {
+		return !starting && st.Size() > cp.File.Size()
+	}
+
+	return st.ModTime().Equal(cp.File.ModTime())
 }
 
 // scanSession checks the supplied snapshot before skipping a byte. During
 // this run the session lock permits only its own appends. A replacement,
 // truncation or lost boundary always goes back to a complete scan.
 func scanSession(path string, prefix Checkpoint, starting bool) (map[string]OperationGroup, Checkpoint) {
-	f, err := os.Open(path)
+	f, st, err := openOperationLog(path)
 	if err != nil {
 		return nil, Checkpoint{}
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		groups, _ := scanGroups(f, nil)
-		return groups, Checkpoint{}
-	}
-	if prefix.File == nil || prefix.Groups == nil || !os.SameFile(st, prefix.File) || st.Size() < prefix.Offset ||
-		(starting && (st.Size() != prefix.File.Size() || !st.ModTime().Equal(prefix.File.ModTime()))) ||
-		!recordEnd(f, prefix.Offset) {
+	if !prefix.matchesLog(st, starting) || !recordEnd(f, prefix.Offset) {
 		prefix = Checkpoint{}
 	}
 	groups, err := scanGroups(io.NewSectionReader(f, prefix.Offset, st.Size()-prefix.Offset), prefix.Groups)
