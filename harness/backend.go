@@ -18,6 +18,8 @@ type Backend interface {
 // Launch is what a backend gets for one run.
 type Launch struct {
 	Request core.Request
+	// Checkpoint is the validated CheckpointBackend payload, or nil.
+	Checkpoint any
 	// RunnerRequest is the runner's JSON request, as saved in request.json.
 	RunnerRequest []byte
 	// SessionsDir and LogsDir are the runner's -session-directory and -log-directory.

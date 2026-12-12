@@ -169,7 +169,7 @@ Flags win over the environment. uagent always passes the provider, model, and ba
 - Statistics for comparing the runner with other agents: wall time, model time, tool busy time, tool time that overlapped model time, turns, tool calls and failures, parallelism, and tokens.
 <!-- /memoria:section -->
 
-<!-- memoria:section id="library" files="core/run.go core/event.go core/stats.go core/finding.go harness/harness.go harness/backend.go harness/run.go harness/lock.go harness/state.go harness/decode.go" -->
+<!-- memoria:section id="library" files="core/run.go core/event.go core/stats.go core/finding.go harness/harness.go harness/backend.go harness/checkpoint.go harness/run.go harness/lock.go harness/state.go harness/decode.go" -->
 ## Use it from Go
 
 The CLI is a thin layer over two packages, and a TUI or another tool can use them directly:
@@ -180,6 +180,7 @@ The CLI is a thin layer over two packages, and a TUI or another tool can use the
   - A request carries either a `Prompt` or `Messages`, each with an ID. The runner echoes every message as a `UserMessage` event with the same ID, which confirms delivery.
   - A message with `Role: core.RoleDeveloper` is the harness's, not the user's, such as context it prepares for a new session. The model reads it as a developer message with the next user message, so `Messages` must include at least one user message. The runner echoes it as a `DeveloperMessage` event, which does not count as a user message.
   - `Preflight` checks a request without running it. `LockSession` is the per-session lock every run takes.
+  - A backend implementing `CheckpointBackend` can validate a durable log prefix under the session lock. Save `SnapshotGroups` with that prefix. The harness scans the records after its offset, verifies every live group against the operating system and passes the validated payload to `Launch.Checkpoint`. A missing checkpoint or a changed file takes the full scan. During a run, the lock lets teardown scan the appends after that initial scan.
   - `Config.Backend` swaps how the agent runs. The default, `RunnerBackend`, spawns the runner (its `Env` adds variables to the runner's environment, such as `SHELL`); another backend can run the runner's packages in process and keep every guard, the lock, and the run records. `Run.Process` returns the backend's handle.
   - `Runs` lists every run record, including runs in progress; `History` lists finished runs; `LoadRequest`, `LoadEvents`, and `Load` reopen one.
   - `DefaultStateDir` is `~/.local/state/uagent` (`$XDG_STATE_HOME/uagent`). `MoveLegacyStateDir` renames the `unreal-agent` state directory of earlier versions to it when it does not exist yet; the CLI calls it before a run that uses the default.

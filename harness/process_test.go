@@ -65,7 +65,7 @@ func TestLiveOperationGroups(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.session.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600))
 
-	got := liveOperationGroups(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	got := liveOperationGroups(path, slog.New(slog.NewTextHandler(io.Discard, nil)), Checkpoint{})
 
 	assert.ElementsMatch(t, []int{running, reordered}, got, "the running operations' groups, not the completed one's")
 }
@@ -88,6 +88,6 @@ func BenchmarkLiveOperationGroups(b *testing.B) {
 	b.ReportAllocs()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	for b.Loop() {
-		liveOperationGroups(path, log)
+		liveOperationGroups(path, log, Checkpoint{})
 	}
 }

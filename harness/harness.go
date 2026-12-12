@@ -130,7 +130,12 @@ func (h *Harness) Start(ctx context.Context, req core.Request, sink core.Sink) (
 	// A run that ended without cleaning up (uagent or uah was killed) leaves
 	// its tools running and recorded as live. The lock means no run owns
 	// them now, and the runner would only mark them failed on resume.
-	if orphans := liveOperationGroups(h.layout.sessionFile(req.SessionID), h.log); len(orphans) > 0 {
+	var prefix Checkpoint
+	if backend, ok := h.backend.(CheckpointBackend); ok {
+		prefix = backend.PrepareCheckpoint(ctx, req, h.layout.sessionsDir())
+	}
+	groups, checked := scanSession(h.layout.sessionFile(req.SessionID), prefix, true)
+	if orphans := verifiedGroups(groups, h.log); len(orphans) > 0 {
 		h.log.LogAttrs(ctx, slog.LevelInfo, "killing tools left by an earlier run",
 			slog.String("session_id", req.SessionID),
 			slog.Int("groups", len(orphans)))
@@ -159,7 +164,7 @@ func (h *Harness) Start(ctx context.Context, req core.Request, sink core.Sink) (
 		r.emit(core.PreflightWarning{At: started, Code: w.Code, Message: w.Message})
 	}
 
-	proc, err := h.startProcess(runCtx, req, started, r.emit)
+	proc, err := h.startProcess(runCtx, req, started, r.emit, checked)
 	if err != nil {
 		cancel()
 		if uerr := unlock(); uerr != nil {

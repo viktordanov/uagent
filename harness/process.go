@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,6 +39,7 @@ type process struct {
 	agent       Process
 	log         *slog.Logger
 	sessionFile string
+	checked     Checkpoint
 	opsDir      string
 	pipe        *os.File
 	events      *os.File
@@ -52,7 +52,7 @@ type process struct {
 // startProcess writes the run records (request.json, a running summary.json,
 // events.jsonl, stderr.log), starts the agent through the backend, and
 // decodes its output into events for sink until it stops.
-func (h *Harness) startProcess(ctx context.Context, req core.Request, started time.Time, sink core.Sink) (*process, error) {
+func (h *Harness) startProcess(ctx context.Context, req core.Request, started time.Time, sink core.Sink, checked Checkpoint) (*process, error) {
 	runDir := h.layout.runDir(req.RunID)
 	for _, dir := range []string{runDir, h.layout.sessionsDir(), h.layout.logsDir()} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -88,7 +88,7 @@ func (h *Harness) startProcess(ctx context.Context, req core.Request, started ti
 	}
 	p.pipe = pr
 	agent, err := h.backend.Start(ctx, Launch{
-		Request: req, RunnerRequest: request,
+		Request: req, RunnerRequest: request, Checkpoint: checked.Data,
 		SessionsDir: h.layout.sessionsDir(), LogsDir: h.layout.logsDir(),
 		Stdout: pw, Stderr: p.stderr,
 	})
@@ -102,6 +102,8 @@ func (h *Harness) startProcess(ctx context.Context, req core.Request, started ti
 		return nil, errors.Join(err, h.layout.saveSummary(failed))
 	}
 	p.agent = agent
+	checked.Data = nil // the run need not retain the restored context
+	p.checked = checked
 	p.log = h.log.With(slog.String("run_id", req.RunID))
 	p.log.LogAttrs(ctx, slog.LevelDebug, "agent started")
 
@@ -207,7 +209,7 @@ func (p *process) stopGracefully(kill <-chan struct{}) {
 // SIGTERM, a grace period, then SIGKILL. An agent that outlives SIGKILL by
 // another grace period is abandoned, so it cannot hold the run open.
 func (p *process) teardown() {
-	groups := liveOperationGroups(p.sessionFile, p.log)
+	groups := liveOperationGroups(p.sessionFile, p.log, p.checked)
 	p.agent.Terminate()
 	signalGroups(groups, syscall.SIGTERM)
 	select {
@@ -227,7 +229,7 @@ func (p *process) teardown() {
 func (p *process) finish(ctx context.Context, termination core.Termination) processExit {
 	// The agent is gone, or teardown abandoned it. Its process group and the
 	// tools it still records as running are orphans; nothing of this run may outlive it.
-	if orphans := liveOperationGroups(p.sessionFile, p.log); len(orphans) > 0 {
+	if orphans := liveOperationGroups(p.sessionFile, p.log, p.checked); len(orphans) > 0 {
 		p.log.LogAttrs(ctx, slog.LevelInfo, "killing orphaned tools", slog.Int("groups", len(orphans)))
 		signalGroups(orphans, syscall.SIGKILL)
 	}
@@ -271,49 +273,27 @@ func signalGroups(groups []int, sig syscall.Signal) {
 // liveOperationGroups returns process groups of operations whose latest
 // recorded status in the session file is not terminal and that are still the
 // groups the runner recorded (sameGroup). It logs the ones it leaves alone.
-func liveOperationGroups(sessionFile string, log *slog.Logger) []int {
-	f, err := os.Open(sessionFile)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	type opState struct {
-		status string
-		pgid   int
-		start  string
-	}
-	latest := map[string]opState{}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), math.MaxInt) // a line can be any length
-	for sc.Scan() {
-		line := sc.Bytes()
-		var rec sessionRecordDTO
-		if otherRecord(line) || json.Unmarshal(line, &rec) != nil || rec.Type != "operation" {
-			continue
-		}
-		op := rec.Data.Operation
-		state := latest[op.ID]
-		state.status = op.Status
-		if op.State.ProcessGroupID != 0 {
-			state.pgid, state.start = op.State.ProcessGroupID, op.State.ProcessGroupStart
-		}
-		latest[op.ID] = state
-	}
+func liveOperationGroups(sessionFile string, log *slog.Logger, checked Checkpoint) []int {
+	latest, _ := scanSession(sessionFile, checked, false)
+	return verifiedGroups(latest, log)
+}
+
+func verifiedGroups(latest map[string]OperationGroup, log *slog.Logger) []int {
 	var groups []int
 	for _, s := range latest {
-		if s.pgid <= 1 || isTerminal(s.status) {
+		if s.PGID <= 1 || isTerminal(s.Status) {
 			continue
 		}
-		if ok, reason := sameGroup(s.pgid, s.start); !ok {
+		if ok, reason := sameGroup(s.PGID, s.Start); !ok {
 			if reason != "" {
 				log.Warn("not killing a recorded tool process group",
-					slog.Int("process_group", s.pgid),
+					slog.Int("process_group", s.PGID),
 					slog.String("reason", reason))
 			}
 
 			continue
 		}
-		groups = append(groups, s.pgid)
+		groups = append(groups, s.PGID)
 	}
 
 	return groups
