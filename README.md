@@ -1,6 +1,11 @@
 <!-- memoria:section id="overview" files="go.mod harness/harness.go" -->
 # uagent
 
+> [!IMPORTANT]
+> **uagent has moved to [uah-core](https://github.com/viktordanov/uah-core/tree/v0.14.0/run).** Starting with [v0.14.0](https://github.com/viktordanov/uah-core/releases/tag/v0.14.0), each archive includes both `uagent` and `uah-core-runner`. For Go imports of `core`, `harness` and `stream`, replace `github.com/viktordanov/uagent/` with `github.com/viktordanov/uah-core/run/`.
+>
+> This repository preserves [v0.10.1](https://github.com/viktordanov/uagent/releases/tag/v0.10.1) and earlier releases. The instructions below describe those versions. Please [report new issues in uah-core](https://github.com/viktordanov/uah-core/issues).
+
 <p>
   <a href="https://github.com/viktordanov/uagent/actions/workflows/ci.yml"><img src="https://github.com/viktordanov/uagent/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/viktordanov/uagent/actions/workflows/memoria.yml"><img src="https://github.com/viktordanov/uagent/actions/workflows/memoria.yml/badge.svg" alt="Docs checked by Memoria"></a>
@@ -12,7 +17,7 @@
 uagent is a wrapper around uah-core-runner that adds safety guards and everyday ergonomics while staying as close to the original runner as possible.
 <!-- /memoria:export -->
 
-[uah](https://github.com/viktordanov/uagent-harness), a Codex-style TUI, is built on it.
+[uah](https://github.com/viktordanov/uah) used this module through v1.23.3.
 
 > [!NOTE]
 > The docs are kept in sync with the code by [Memoria](https://github.com/viktordanov/rs-memoria): CI fails when code changes and its README hasn't been reviewed.
