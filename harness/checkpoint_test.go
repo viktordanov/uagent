@@ -191,3 +191,22 @@ func TestCheckpointScanEscapedRecordType(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 11, got["op"].PGID)
 }
+
+func TestScanGroupsAcceptsLegacyRecordsAndResetsBetweenLines(t *testing.T) {
+	log := strings.Join([]string{
+		operationLine("cmd", "running", 42, "original"),
+		`{"TYPE":"operation","DATA":{"operation":{"ID":"cmd","status":"unknown","Status":"failed","State":{"processgroupid":43,"ProcessGroupStart":"new"}}}}`,
+		`{"type":"operation","data":{"Operation":{"ID":"other","Status":"running"}}}`,
+		operationLine("cmd", "running", 55, "bad") + "garbage",
+		`{"type":"operation","data":{"Operation":{"ID":"cmd","State":{"ProcessGroupID":"55"}}}}`,
+		`{"type":"operation","data":{"Operation":{"ID":"cmd","Status":null,"status":"completed"}}}`,
+		operationLine("last", "running", 47, "ok"),
+		"",
+	}, "\n")
+	got, err := scanGroups(strings.NewReader(log), nil)
+	require.NoError(t, err)
+	require.Equal(t, map[string]OperationGroup{
+		"cmd":  {Status: "completed", PGID: 43, Start: "new"},
+		"last": {Status: "running", PGID: 47, Start: "ok"},
+	}, got)
+}

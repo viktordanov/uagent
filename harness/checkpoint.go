@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -88,6 +89,7 @@ func scanGroups(r io.Reader, prefix map[string]OperationGroup) (map[string]Opera
 		latest = map[string]OperationGroup{}
 	}
 	reader := bufio.NewReaderSize(r, 64<<10)
+	var rec sessionRecordDTO
 	for {
 		line, err := groupRecord(reader)
 		if errors.Is(err, io.EOF) {
@@ -96,8 +98,15 @@ func scanGroups(r io.Reader, prefix map[string]OperationGroup) (map[string]Opera
 		if err != nil {
 			return latest, fmt.Errorf("read operation groups: %w", err)
 		}
-		var rec sessionRecordDTO
-		if len(line) == 0 || otherRecord(line) || json.Unmarshal(line, &rec) != nil || rec.Type != "operation" {
+		if len(line) == 0 || otherRecord(line) {
+			continue
+		}
+		// Keep v1's wire semantics, including mixed-case and repeated
+		// fields. A failed record is discarded wholesale, so we can
+		// stop at the first error and skip v1's separate syntax pass.
+		rec = sessionRecordDTO{}
+		err = jsonv2.Unmarshal(line, &rec, json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false))
+		if err != nil || rec.Type != "operation" {
 			continue
 		}
 		op := rec.Data.Operation
